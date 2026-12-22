@@ -15,22 +15,28 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: pnpm
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: pnpm install --frozen-lockfile
 
       - name: Build frontend
-        run: npm run build
+        run: pnpm build
 
       - name: Build Windows NSIS installer
-        run: npx tauri build --bundles nsis --config '{"build":{"beforeBuildCommand":""}}'
+        run: pnpm tauri build --bundles nsis --config '{"build":{"beforeBuildCommand":""}}'
 
       - name: Compute release tag
         id: meta

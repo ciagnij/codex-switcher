@@ -35,8 +35,8 @@ const SWITCH_ACCOUNT_BLOCKED_EVENT: &str = "switch-account-blocked";
 const ACCOUNT_ITEM_PREFIX: &str = "account:";
 const OPEN_ITEM_ID: &str = "open";
 const QUIT_ITEM_ID: &str = "quit";
-const TRAY_WIDTH: f64 = 300.0;
-const TRAY_HEIGHT: f64 = 420.0;
+const TRAY_WIDTH: f64 = 340.0;
+const TRAY_HEIGHT: f64 = 480.0;
 const ACCOUNT_METADATA_REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Clone, serde::Serialize)]

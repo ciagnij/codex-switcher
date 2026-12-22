@@ -1,0 +1,297 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  describeFileSource,
+  isTauriRuntime,
+  openExternalUrl,
+  pickAuthJsonFile,
+  type FileSource,
+} from "../lib/platform";
+
+import type { AccountInfo } from "../types";
+
+interface AddAccountModalProps {
+  reloginAccount?: AccountInfo | null;
+  masked?: boolean;
+  isOpen: boolean;
+  onClose: () => void;
+  onImportFile: (source: FileSource, name: string) => Promise<void>;
+  onStartOAuth: (name: string, reauthAccountId?: string) => Promise<{ auth_url: string }>;
+  onCompleteOAuth: () => Promise<unknown>;
+  onCancelOAuth: () => Promise<void>;
+}
+
+type Tab = "oauth" | "import";
+
+export function AddAccountModal({
+  isOpen,
+  reloginAccount,
+  masked = false,
+  onClose,
+  onImportFile,
+  onStartOAuth,
+  onCompleteOAuth,
+  onCancelOAuth,
+}: AddAccountModalProps) {
+  const [activeTab, setActiveTab] = useState<Tab>("oauth");
+  const [name, setName] = useState(reloginAccount?.name ?? "");
+  const [fileSource, setFileSource] = useState<FileSource | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [oauthPending, setOauthPending] = useState(false);
+  const [authUrl, setAuthUrl] = useState<string>("");
+  const [copied, setCopied] = useState<boolean>(false);
+  const isPrimaryDisabled = loading || (activeTab === "oauth" && oauthPending);
+  const tauriRuntime = isTauriRuntime();
+  const requestId = useRef(0);
+  const oauthActive = useRef(false);
+  useEffect(() => () => { requestId.current += 1; }, []);
+
+  const resetForm = () => {
+    setName("");
+    setFileSource(null);
+    setError(null);
+    setLoading(false);
+    setOauthPending(false);
+    setAuthUrl("");
+  };
+
+  // Never wait here: a stalled request must not keep the dialog open.
+  const handleClose = () => {
+    requestId.current += 1;
+    if (oauthActive.current) void onCancelOAuth();
+    oauthActive.current = false;
+    resetForm();
+    onClose();
+  };
+
+  const handleOAuthLogin = async () => {
+    const currentRequest = ++requestId.current;
+    try {
+      setLoading(true);
+      setError(null);
+      oauthActive.current = true;
+      const info = await onStartOAuth(name.trim(), reloginAccount?.id);
+      if (currentRequest !== requestId.current) return;
+      setAuthUrl(info.auth_url);
+      setOauthPending(true);
+      setLoading(false);
+      await onCompleteOAuth();
+      if (currentRequest !== requestId.current) return;
+      oauthActive.current = false;
+      resetForm();
+      onClose();
+    } catch (err) {
+      if (currentRequest !== requestId.current) return;
+      setError(err instanceof Error ? err.message : String(err));
+      oauthActive.current = false;
+      setLoading(false);
+      setOauthPending(false);
+    }
+  };
+
+  const handleSelectFile = async () => {
+    try {
+      const selected = await pickAuthJsonFile();
+      if (selected) setFileSource(selected);
+    } catch (err) {
+      console.error("Failed to open file dialog:", err);
+    }
+  };
+
+  const handleImportFile = async () => {
+    if (!fileSource) {
+      setError("Please select an auth.json file");
+      return;
+    }
+
+    const currentRequest = ++requestId.current;
+    try {
+      setLoading(true);
+      setError(null);
+      await onImportFile(fileSource, name.trim());
+      if (currentRequest !== requestId.current) return;
+      resetForm();
+      onClose();
+    } catch (err) {
+      if (currentRequest !== requestId.current) return;
+      setError(err instanceof Error ? err.message : String(err));
+      setLoading(false);
+    }
+  };
+
+  if (!isOpen) return null;
+
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
+      <div className="bg-white border border-gray-200 rounded-2xl w-full max-w-md mx-4 shadow-xl">
+        {/* Header */}
+        <div className="flex items-center justify-between p-5 border-b border-gray-100">
+          <h2 className="text-lg font-semibold text-gray-900">{reloginAccount ? "Re-login to account" : "Add Account"}</h2>
+          <button
+            onClick={handleClose}
+            className="text-gray-400 hover:text-gray-600 transition-colors"
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Tabs */}
+        {!reloginAccount && <div className="flex border-b border-gray-100">
+          {(["oauth", "import"] as Tab[]).map((tab) => (
+            <button
+              key={tab}
+              disabled={loading || oauthPending}
+              onClick={() => {
+                requestId.current += 1;
+                setActiveTab(tab);
+                setError(null);
+              }}
+              className={`flex-1 px-4 py-3 text-sm font-medium transition-colors ${activeTab === tab
+                  ? "text-gray-900 border-b-2 border-gray-900 -mb-px"
+                  : "text-gray-400 hover:text-gray-600"
+                }`}
+            >
+              {tab === "oauth" ? "ChatGPT Login" : "Import File"}
+            </button>
+          ))}
+        </div>}
+
+        {/* Content */}
+        <div className="p-5 space-y-4">
+          {reloginAccount && (
+            <div className="space-y-2 text-sm text-gray-600">
+              <p>Sign in as {masked ? "this card's account" : <strong>{reloginAccount.email ?? reloginAccount.name}</strong>} and select the same workspace.</p>
+              <p>Your saved account name and settings will be kept.</p>
+              {reloginAccount.is_active && <p>Close Codex or switch to another account first so Codex cannot overwrite the renewed login.</p>}
+            </div>
+          )}
+          {/* Account name is optional; the backend derives one when blank. */}
+          {!reloginAccount && <div>
+            <label className="block text-sm font-medium text-gray-700 mb-2">
+              Account Name (optional)
+            </label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Leave blank to use email"
+              className="w-full px-4 py-2.5 bg-white border border-gray-200 rounded-lg text-gray-900 placeholder-gray-400 focus:outline-none focus:border-gray-400 focus:ring-1 focus:ring-gray-400 transition-colors"
+            />
+          </div>}
+
+          {/* Tab-specific content */}
+          {activeTab === "oauth" && (
+            <div className="text-sm text-gray-500">
+              {oauthPending ? (
+                <div className="text-center py-4">
+                  <div className="animate-spin h-8 w-8 border-2 border-gray-900 border-t-transparent rounded-full mx-auto mb-3"></div>
+                  <p className="text-gray-700 font-medium mb-2">Waiting for browser login...</p>
+                  <p className="text-xs text-gray-500 mb-4">
+                    Please open the following link in your browser to proceed:
+                  </p>
+                  <div className="flex items-center gap-2 mb-2 bg-gray-50 p-2 rounded-lg border border-gray-200">
+                    <input
+                      type="text"
+                      readOnly
+                      value={authUrl}
+                      className="flex-1 bg-transparent border-none text-xs text-gray-600 focus:outline-none focus:ring-0 truncate"
+                    />
+                    <button
+                      onClick={() => {
+                        void navigator.clipboard
+                          .writeText(authUrl)
+                          .then(() => {
+                            setCopied(true);
+                            setTimeout(() => setCopied(false), 2000);
+                          })
+                          .catch(() => {
+                            setError("Clipboard unavailable. Copy the link manually.");
+                          });
+                      }}
+                      className={`px-3 py-1.5 border rounded text-xs font-medium transition-colors shrink-0 
+                        ${copied
+                          ? "bg-green-50 border-green-200 text-green-700"
+                          : "bg-white border-gray-200 text-gray-700 hover:bg-gray-50"
+                        }`}
+                    >
+                      {copied ? "Copied!" : "Copy"}
+                    </button>
+                    <button
+                      onClick={() => {
+                        void openExternalUrl(authUrl);
+                      }}
+                      className="px-3 py-1.5 bg-gray-900 hover:bg-gray-800 border border-gray-900 rounded text-xs font-medium text-white transition-colors shrink-0"
+                    >
+                      Open
+                    </button>
+                  </div>
+                  {!tauriRuntime && (
+                    <p className="text-xs text-amber-600">
+                      OAuth login must finish on the same host machine because the callback
+                      redirects to `localhost`.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p>
+                  Click the button below to generate a login link.
+                  You will need to open it in your browser to authenticate.
+                </p>
+              )}
+            </div>
+          )}
+
+          {activeTab === "import" && (
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Select auth.json file
+              </label>
+              <div className="flex gap-2">
+                <div className="flex-1 px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-600 truncate">
+                  {describeFileSource(fileSource)}
+                </div>
+                <button
+                  onClick={handleSelectFile}
+                  className="px-4 py-2.5 bg-gray-100 hover:bg-gray-200 border border-gray-200 rounded-lg text-sm font-medium text-gray-700 transition-colors whitespace-nowrap"
+                >
+                  Browse...
+                </button>
+              </div>
+              <p className="text-xs text-gray-400 mt-2">
+                Import credentials from an existing Codex auth.json file
+              </p>
+            </div>
+          )}
+
+          {/* Error */}
+          {error && (
+            <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-red-600 text-sm">
+              {error}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex gap-3 p-5 border-t border-gray-100">
+          <button
+            onClick={handleClose}
+            className="flex-1 px-4 py-2.5 text-sm font-medium rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={activeTab === "oauth" ? handleOAuthLogin : handleImportFile}
+            disabled={isPrimaryDisabled}
+            className="flex-1 px-4 py-2.5 text-sm font-medium rounded-lg bg-gray-900 hover:bg-gray-800 text-white transition-colors disabled:opacity-50"
+          >
+            {loading
+              ? "Please wait..."
+              : activeTab === "oauth"
+                ? (reloginAccount ? "Start re-login" : "Generate Login Link")
+                : "Import"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -188,7 +188,7 @@ export function SettingsModal({
             </>
           )}
           <p className="text-xs text-gray-500">
-            Codex Switcher {appVersion} · Manual updates
+            Codex Switcher {appVersion} · Auto-check enabled (asks before updating)
           </p>
           <label
             htmlFor="codex-close-preference"

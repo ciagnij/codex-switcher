@@ -1,18 +1,40 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import type { Update } from "@tauri-apps/plugin-updater";
-import { isTauriRuntime } from "../lib/platform";
-import { installUpdate, type UpdateInstallationStatus } from "../lib/updateInstallation";
+import { isTauriRuntime, openExternalUrl } from "../lib/platform";
 
 export const CHECK_FOR_UPDATES_EVENT = "codex-switcher:check-for-updates";
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const LATEST_RELEASE_API = "https://api.github.com/repos/ciagnij/codex-switcher/releases/latest";
+
+type ReleaseInfo = {
+  tag: string;
+  version: string;
+  downloadUrl: string;
+  htmlUrl: string;
+};
 
 type UpdateStatus =
   | { kind: "idle" }
   | { kind: "checking"; manual: boolean }
   | { kind: "up-to-date" }
-  | { kind: "available"; update: Update }
-  | UpdateInstallationStatus
+  | { kind: "available"; release: ReleaseInfo }
   | { kind: "error"; message: string };
+
+function normalizeVersion(tag: string): string {
+  return tag.trim().replace(/^v/i, "").split("-")[0] ?? "";
+}
+
+function compareVersions(a: string, b: string): number {
+  const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
 
 export function UpdateChecker() {
   const [status, setStatus] = useState<UpdateStatus>({ kind: "idle" });
@@ -24,7 +46,6 @@ export function UpdateChecker() {
     if (!isTauriRuntime()) return;
 
     if (manual) {
-      // A user request joins an automatic check already in flight, if any.
       manualRequestedRef.current = true;
       setDismissed(false);
       setStatus({ kind: "checking", manual: true });
@@ -32,24 +53,44 @@ export function UpdateChecker() {
     if (checkInFlightRef.current) return;
 
     checkInFlightRef.current = true;
-    if (!manual) {
-      setStatus({ kind: "checking", manual: false });
-      setDismissed(false);
-    }
-
     try {
-      const { check } = await import("@tauri-apps/plugin-updater");
-      // Bound checks on offline or unresponsive update endpoints.
-      const update = await check({ timeout: 30000 });
-      if (update) {
-        // Dismissing progress must not hide a discovered update.
+      const { getVersion } = await import("@tauri-apps/api/app");
+      const currentVersion = await getVersion();
+
+      const response = await fetch(LATEST_RELEASE_API, {
+        headers: { Accept: "application/vnd.github+json" },
+      });
+      if (!response.ok) {
+        throw new Error(`Release check returned ${response.status}`);
+      }
+
+      const data = (await response.json()) as {
+        tag_name?: string;
+        html_url?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string }>;
+      };
+      const tag = data.tag_name ?? "";
+      const latestVersion = normalizeVersion(tag);
+      const setupAsset = data.assets?.find((a) =>
+        a.name?.toLowerCase().endsWith("-setup.exe")
+      );
+      const downloadUrl = setupAsset?.browser_download_url ?? data.html_url ?? "";
+
+      if (latestVersion && compareVersions(latestVersion, currentVersion) > 0 && downloadUrl) {
         setDismissed(false);
-        setStatus({ kind: "available", update });
+        setStatus({
+          kind: "available",
+          release: {
+            tag,
+            version: latestVersion,
+            downloadUrl,
+            htmlUrl: data.html_url ?? downloadUrl,
+          },
+        });
       } else {
         setStatus(manualRequestedRef.current ? { kind: "up-to-date" } : { kind: "idle" });
       }
     } catch (err) {
-      console.error("Update check failed:", err);
       if (manualRequestedRef.current) {
         setStatus({
           kind: "error",
@@ -67,7 +108,9 @@ export function UpdateChecker() {
   useEffect(() => {
     if (!isTauriRuntime()) return;
 
-    const handleManualCheck = () => { void checkForUpdate(true); };
+    const handleManualCheck = () => {
+      void checkForUpdate(true);
+    };
     window.addEventListener(CHECK_FOR_UPDATES_EVENT, handleManualCheck);
     void checkForUpdate();
 
@@ -83,165 +126,64 @@ export function UpdateChecker() {
 
   useEffect(() => {
     if (status.kind !== "up-to-date" || dismissed) return;
-    const timer = window.setTimeout(() => setDismissed(true), 6000);
+    const timer = window.setTimeout(() => setDismissed(true), 5000);
     return () => window.clearTimeout(timer);
   }, [status.kind, dismissed]);
 
-  const handleDownloadAndInstall = async () => {
-    if (status.kind !== "available") return;
-    const { update } = status;
-
-    try {
-      if (!isTauriRuntime()) return;
-      await installUpdate(update, setStatus);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.error("Update install failed:", err);
-      setStatus({ kind: "error", message });
-    }
-  };
-
-  const handleRelaunch = async () => {
-    try {
-      if (!isTauriRuntime()) return;
-      const { relaunch } = await import("@tauri-apps/plugin-process");
-      await relaunch();
-    } catch (err) {
-      console.error("Relaunch failed:", err);
-    }
-  };
-
-  if (!isTauriRuntime()) {
-    return null;
-  }
-
+  if (!isTauriRuntime()) return null;
   if (status.kind === "idle" || (status.kind === "checking" && !status.manual) || dismissed) {
     return null;
   }
 
-  const formatBytes = (bytes: number) => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  };
-
   return (
-    <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-md w-full px-4">
-      <div className="bg-white border border-gray-200 rounded-xl shadow-xl p-4">
-        {status.kind === "checking" && (
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm font-medium text-gray-900" role="status">
-              Checking for updates...
-            </p>
-            <button type="button" onClick={() => setDismissed(true)} className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600">
-              Dismiss
-            </button>
-          </div>
-        )}
-        {status.kind === "up-to-date" && (
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm font-medium text-gray-900" role="status">
-              Codex Switcher is up to date.
-            </p>
-            <button onClick={() => setDismissed(true)} className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600">
-              Dismiss
-            </button>
-          </div>
-        )}
-        {status.kind === "available" && (
-          <div className="flex items-start gap-3">
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-gray-900">
-                Update available: v{status.update.version}
-              </p>
-              {status.update.body && (
-                <p className="text-xs text-gray-500 mt-0.5 truncate">
-                  {status.update.body}
-                </p>
-              )}
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                onClick={() => setDismissed(true)}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600 transition-colors"
-              >
-                Later
-              </button>
-              <button
-                onClick={handleDownloadAndInstall}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-900 hover:bg-gray-800 text-white transition-colors"
-              >
-                Update
-              </button>
-            </div>
-          </div>
-        )}
-
-        {status.kind === "downloading" && (
+    <div className="fixed bottom-4 right-4 z-50 max-w-sm rounded-2xl border border-[#ecd4dc] bg-[#fffbfc] p-4 shadow-xl text-[#351e2b]">
+      {status.kind === "checking" && (
+        <p className="text-sm font-medium">Checking for updates...</p>
+      )}
+      {status.kind === "up-to-date" && (
+        <p className="text-sm font-medium">You&apos;re on the latest version.</p>
+      )}
+      {status.kind === "error" && (
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-red-700">Update check failed</p>
+          <p className="text-xs text-[#715769]">{status.message}</p>
+          <button
+            onClick={() => setDismissed(true)}
+            className="rounded-lg bg-[#f7eaf0] px-3 py-1.5 text-xs font-semibold hover:bg-[#ecd4dc]"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+      {status.kind === "available" && (
+        <div className="space-y-3">
           <div>
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-sm font-medium text-gray-900">Downloading update...</p>
-              <p className="text-xs text-gray-500">
-                {formatBytes(status.downloaded)}
-                {status.total ? ` / ${formatBytes(status.total)}` : ""}
-              </p>
-            </div>
-            <div className="w-full bg-gray-100 rounded-full h-1.5">
-              <div
-                className="bg-gray-900 h-1.5 rounded-full transition-all duration-300"
-                style={{
-                  width:
-                    status.total && status.total > 0
-                      ? `${Math.min(100, (status.downloaded / status.total) * 100)}%`
-                      : "50%",
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        {status.kind === "installing" && (
-          <p className="text-sm font-medium text-gray-900" role="status">
-            Installing update. Complete any system authorization prompt...
-          </p>
-        )}
-
-        {status.kind === "ready" && (
-          <div className="flex items-center justify-between">
-            <p className="text-sm font-medium text-gray-900">
-              Update ready. Restart to apply.
+            <p className="text-sm font-semibold">
+              Update available ({status.release.tag})
             </p>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                onClick={() => setDismissed(true)}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600 transition-colors"
-              >
-                Later
-              </button>
-              <button
-                onClick={handleRelaunch}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-900 hover:bg-gray-800 text-white transition-colors"
-              >
-                Restart
-              </button>
-            </div>
-          </div>
-        )}
-
-        {status.kind === "error" && (
-          <div className="flex items-center justify-between">
-            <p className="text-sm text-red-600">
-              Update failed: {status.message}
+            <p className="text-xs text-[#715769] mt-0.5">
+              A new version of Codex Switcher is ready. Update now?
             </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                void openExternalUrl(status.release.downloadUrl);
+                setDismissed(true);
+              }}
+              className="flex-1 rounded-lg bg-[#a32b59] px-3 py-2 text-xs font-semibold text-white hover:opacity-90"
+            >
+              Yes, download update
+            </button>
             <button
               onClick={() => setDismissed(true)}
-              className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600 transition-colors shrink-0 ml-2"
+              className="rounded-lg bg-[#f7eaf0] px-3 py-2 text-xs font-semibold text-[#351e2b] hover:bg-[#ecd4dc]"
             >
-              Dismiss
+              Not now
             </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

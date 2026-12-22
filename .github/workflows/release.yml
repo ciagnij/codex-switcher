@@ -8,12 +8,20 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: auto-release-main
+  cancel-in-progress: false
+
 jobs:
   release-windows:
+    if: "!contains(github.event.head_commit.message, 'chore(release):')"
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -25,6 +33,25 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+
+      - name: Bump patch version
+        id: meta
+        shell: pwsh
+        run: |
+          node scripts/bump-version.mjs patch
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = "v$version"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Commit bumped version
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+          git commit -m "chore(release): ${{ steps.meta.outputs.tag }} [skip ci]"
+          git push origin main
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -38,16 +65,6 @@ jobs:
       - name: Build Windows NSIS installer
         run: pnpm tauri build --bundles nsis
 
-      - name: Compute release tag
-        id: meta
-        shell: pwsh
-        run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $shortSha = git rev-parse --short HEAD
-          $tag = "v$version-$shortSha"
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -56,8 +73,8 @@ jobs:
           $installer = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
           if (-not $installer) { throw "NSIS setup installer not found" }
           $tag = "${{ steps.meta.outputs.tag }}"
-          $title = "Codex Switcher v${{ steps.meta.outputs.version }} (${{ github.sha }})"
           gh release create $tag $installer.FullName `
-            --title "Codex Switcher v${{ steps.meta.outputs.version }}" `
-            --notes "Automated build from commit ${{ github.sha }}." `
+            --target main `
+            --title "Codex Switcher $tag" `
+            --notes "Automated release $tag from commit ${{ github.sha }}." `
             --latest

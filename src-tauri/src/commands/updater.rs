@@ -1,4 +1,4 @@
-//! In-app update downloader, verifier, and installer launcher.
+//! In-app update downloader, verifier, and silent installer launcher.
 
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -19,7 +19,7 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 /// Download a release installer to temp, verify size/SHA-256 when provided,
-/// launch the installer, and exit the running app so it can be replaced.
+/// run the NSIS installer silently (`/S`), relaunch the app, and remove the temp file.
 #[tauri::command]
 pub async fn download_and_run_update(
     app: AppHandle,
@@ -76,14 +76,45 @@ pub async fn download_and_run_update(
         }
     }
 
-    let dest: PathBuf = std::env::temp_dir().join(format!("codex-switcher-setup-{}.exe", Uuid::new_v4()));
+    let dest: PathBuf =
+        std::env::temp_dir().join(format!("codex-switcher-setup-{}.exe", Uuid::new_v4()));
     fs::write(&dest, &bytes).map_err(|e| format!("Failed saving installer: {e}"))?;
 
-    Command::new(&dest)
-        .spawn()
-        .map_err(|e| format!("Failed launching installer: {e}"))?;
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    // Give the IPC reply a brief moment to return before exiting.
+        let current_exe = std::env::current_exe()
+            .map_err(|e| format!("Failed locating current executable: {e}"))?;
+        let dest_escaped = dest.to_string_lossy().replace('\'', "''");
+        let exe_escaped = current_exe.to_string_lossy().replace('\'', "''");
+        let pid = std::process::id();
+
+        let script = format!(
+            "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
+             Start-Sleep -Milliseconds 300; \
+             Start-Process -FilePath '{dest_escaped}' -ArgumentList '/S' -Wait; \
+             Start-Sleep -Milliseconds 300; \
+             Start-Process -FilePath '{exe_escaped}'; \
+             Remove-Item -Force -ErrorAction SilentlyContinue '{dest_escaped}'"
+        );
+
+        Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed launching silent updater: {e}"))?;
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new(&dest)
+            .spawn()
+            .map_err(|e| format!("Failed launching installer: {e}"))?;
+    }
+
+    // Give the IPC reply a brief moment to return before exiting so the installer can replace the exe.
     let app_handle = app.clone();
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;

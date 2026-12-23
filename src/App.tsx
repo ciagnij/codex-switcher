@@ -26,7 +26,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { finishForceClose, type DesktopReopenPreference } from "./lib/desktopReopen";
 import type { CodexClosePreference } from "./lib/codexClosePreference";
 import { useForceCloseCodexProcesses } from "./hooks/useForceCloseCodexProcesses";
-import { AccountCard, AddAccountModal, WindowResizeBorders } from "./components";
+import { AccountCard, AddAccountModal, UpdateChecker, WindowResizeBorders } from "./components";
 import type { AccountInfo, AccountWithUsage, CodexProcessInfo, DockDisplayMode, UsageInfo } from "./types";
 import { exportFullBackupFile, importFullBackupFile, isTauriRuntime, invokeBackend } from "./lib/platform";
 import {
@@ -2511,6 +2511,7 @@ function App() {
           </div>
         </div>
       )}
+      <UpdateChecker />
     </div>
   );
 }

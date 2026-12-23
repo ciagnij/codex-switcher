@@ -212,7 +212,7 @@ export function UpdateChecker() {
               Update available ({status.release.tag})
             </p>
             <p className="text-xs text-[#715769] mt-0.5">
-              Download, verify, and run the installer now?
+              Download, install silently, and restart automatically?
             </p>
           </div>
           <div className="flex items-center gap-2">

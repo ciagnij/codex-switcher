@@ -59,17 +59,20 @@ export async function pickAuthJsonFile(): Promise<FileSource | null> {
   return pickBrowserFile(".json,application/json");
 }
 
-export async function exportFullBackupFile(): Promise<boolean> {
+export async function exportFullBackupFile(accountIds?: string[]): Promise<boolean> {
   if (isTauriRuntime()) {
     const { save } = await import("@tauri-apps/plugin-dialog");
     const selected = await save({
-      title: "Export Full Encrypted Account Config",
+      title: "Export Encrypted Account Backup",
       defaultPath: "codex-switcher-full.meow",
       filters: [{ name: "Codex Switcher Backup", extensions: ["meow"] }],
     });
 
     if (!selected) return false;
-    await invokeBackend("export_accounts_full_encrypted_file", { path: selected });
+    await invokeBackend("export_accounts_full_encrypted_file", {
+      path: selected,
+      ...(accountIds && accountIds.length > 0 ? { accountIds } : {}),
+    });
     return true;
   }
 

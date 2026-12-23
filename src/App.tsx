@@ -30,6 +30,12 @@ import { AccountCard, AddAccountModal, WindowResizeBorders } from "./components"
 import type { AccountInfo, AccountWithUsage, CodexProcessInfo, DockDisplayMode, UsageInfo } from "./types";
 import { exportFullBackupFile, importFullBackupFile, isTauriRuntime, invokeBackend } from "./lib/platform";
 import {
+  readAccountMetaMap,
+  writeAccountMetaMap,
+  type AccountMeta,
+  type AccountMetaMap,
+} from "./lib/accountMeta";
+import {
   AUTO_WARMUP_ACCOUNTS_STORAGE_KEY,
   AUTO_WARMUP_ALL_CHANGED_EVENT,
   AUTO_WARMUP_LEDGER_STORAGE_KEY,
@@ -174,12 +180,18 @@ function getTimedWarmupTargets(accounts: AccountWithUsage[]): AccountWithUsage[]
   );
 }
 
-function matchesAccountSearch(account: AccountWithUsage, normalizedQuery: string): boolean {
+function matchesAccountSearch(
+  account: AccountWithUsage,
+  normalizedQuery: string,
+  meta?: AccountMeta,
+): boolean {
   if (!normalizedQuery) return true;
 
   return (
     account.name.toLowerCase().includes(normalizedQuery) ||
-    account.email?.toLowerCase().includes(normalizedQuery) === true
+    account.email?.toLowerCase().includes(normalizedQuery) === true ||
+    meta?.tag?.toLowerCase().includes(normalizedQuery) === true ||
+    meta?.note?.toLowerCase().includes(normalizedQuery) === true
   );
 }
 
@@ -222,6 +234,26 @@ function App() {
   const [isImportingSlim, setIsImportingSlim] = useState(false);
   const [isExportingFull, setIsExportingFull] = useState(false);
   const [isImportingFull, setIsImportingFull] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [exportSelectedIds, setExportSelectedIds] = useState<Set<string>>(new Set());
+  const [accountMetaMap, setAccountMetaMap] = useState<AccountMetaMap>(() => readAccountMetaMap());
+
+  const updateAccountMeta = useCallback((accountId: string, patch: Partial<AccountMeta>) => {
+    setAccountMetaMap((prev) => {
+      const nextEntry: AccountMeta = { ...prev[accountId], ...patch };
+      if (!nextEntry.tag) delete nextEntry.tag;
+      if (!nextEntry.note) delete nextEntry.note;
+      if (!nextEntry.pinned) delete nextEntry.pinned;
+      const next = { ...prev };
+      if (Object.keys(nextEntry).length === 0) {
+        delete next[accountId];
+      } else {
+        next[accountId] = nextEntry;
+      }
+      writeAccountMetaMap(next);
+      return next;
+    });
+  }, []);
   const [isWarmingAll, setIsWarmingAll] = useState(false);
   const [warmingUpId, setWarmingUpId] = useState<string | null>(null);
   const [refreshSuccess, setRefreshSuccess] = useState(false);
@@ -1284,14 +1316,6 @@ function App() {
     }
   };
 
-  const openImportShareTokenModal = () => {
-    setConfigModalMode("share_import");
-    setConfigModalError(null);
-    setConfigPayload("");
-    setConfigCopied(false);
-    setIsConfigModalOpen(true);
-  };
-
   const handleImportSlimText = async () => {
     if (!configPayload.trim()) {
       setConfigModalError("Please paste the slim text string first.");
@@ -1317,15 +1341,25 @@ function App() {
     }
   };
 
-  const handleExportFullFile = async () => {
+  const openExportBackupModal = () => {
+    setExportSelectedIds(new Set(accounts.map((a) => a.id)));
+    setIsExportModalOpen(true);
+  };
+
+  const handleExportFullFile = async (selectedIds?: string[]) => {
     try {
       setIsExportingFull(true);
-      const exported = await exportFullBackupFile();
+      const exported = await exportFullBackupFile(selectedIds);
       if (!exported) return;
-      showWarmupToast("Full encrypted file exported.");
+      setIsExportModalOpen(false);
+      showWarmupToast(
+        selectedIds
+          ? `Backup exported (${selectedIds.length} account${selectedIds.length === 1 ? "" : "s"}).`
+          : "Full encrypted file exported.",
+      );
     } catch (err) {
-      console.error("Failed to export full encrypted file:", err);
-      showWarmupToast("Full export failed", true);
+      console.error("Failed to export encrypted file:", err);
+      showWarmupToast("Export failed", true);
     } finally {
       setIsExportingFull(false);
     }
@@ -1404,6 +1438,10 @@ function App() {
     };
 
     return [...otherAccounts].sort((a, b) => {
+      const aPinned = accountMetaMap[a.id]?.pinned ? 1 : 0;
+      const bPinned = accountMetaMap[b.id]?.pinned ? 1 : 0;
+      if (aPinned !== bPinned) return bPinned - aPinned;
+
       if (otherAccountsSort === "subscription_asc" || otherAccountsSort === "subscription_desc") {
         const subscriptionDiff = compareOptionalNumber(
           getSubscriptionDeadline(a.subscription_expires_at),
@@ -1451,15 +1489,18 @@ function App() {
       if (deadlineDiff !== 0) return deadlineDiff;
       return a.name.localeCompare(b.name);
     });
-  }, [otherAccounts, otherAccountsSort]);
+  }, [otherAccounts, otherAccountsSort, accountMetaMap]);
 
   const normalizedAccountSearchQuery = isAccountSearchEnabled ? accountSearchQuery.trim().toLowerCase() : "";
   const hasMatchingActiveAccount =
-    activeAccount !== undefined && matchesAccountSearch(activeAccount, normalizedAccountSearchQuery);
+    activeAccount !== undefined &&
+    matchesAccountSearch(activeAccount, normalizedAccountSearchQuery, accountMetaMap[activeAccount.id]);
   const visibleOtherAccounts = useMemo(
     () =>
-      sortedOtherAccounts.filter((account) => matchesAccountSearch(account, normalizedAccountSearchQuery)),
-    [normalizedAccountSearchQuery, sortedOtherAccounts],
+      sortedOtherAccounts.filter((account) =>
+        matchesAccountSearch(account, normalizedAccountSearchQuery, accountMetaMap[account.id]),
+      ),
+    [normalizedAccountSearchQuery, sortedOtherAccounts, accountMetaMap],
   );
   const hasNoMatchingAccounts =
     normalizedAccountSearchQuery.length > 0 && !hasMatchingActiveAccount && visibleOtherAccounts.length === 0;
@@ -1724,22 +1765,12 @@ function App() {
                   <button
                     onClick={() => {
                       setIsActionsMenuOpen(false);
-                      openImportShareTokenModal();
+                      openExportBackupModal();
                     }}
-                    disabled={isImportingSlim}
+                    disabled={isExportingFull || accounts.length === 0}
                     className="w-full rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 disabled:opacity-50"
                   >
-                    {isImportingSlim ? "Importing..." : "Import Shared Token"}
-                  </button>
-                  <button
-                    onClick={() => {
-                      setIsActionsMenuOpen(false);
-                      void handleExportFullFile();
-                    }}
-                    disabled={isExportingFull}
-                    className="w-full rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 disabled:opacity-50"
-                  >
-                    {isExportingFull ? "Exporting..." : "Export Full Encrypted File"}
+                    {isExportingFull ? "Exporting..." : "Export Encrypted Backup (.meow)"}
                   </button>
                   <button
                     onClick={() => {
@@ -1749,7 +1780,7 @@ function App() {
                     disabled={isImportingFull}
                     className="w-full rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-gray-100 disabled:opacity-50"
                   >
-                    {isImportingFull ? "Importing..." : "Import Full Encrypted File"}
+                    {isImportingFull ? "Importing..." : "Import Encrypted Backup (.meow)"}
                   </button>
                 </div>
               )}
@@ -1889,7 +1920,8 @@ function App() {
               )}
 
               {/* Active Account */}
-              {activeAccount && matchesAccountSearch(activeAccount, normalizedAccountSearchQuery) && (
+              {activeAccount &&
+                matchesAccountSearch(activeAccount, normalizedAccountSearchQuery, accountMetaMap[activeAccount.id]) && (
                 <section>
                   <h2 className="sr-only">Active Account</h2>
                   <AccountCard
@@ -1919,6 +1951,8 @@ function App() {
                       autoWarmupRunningIds.has(activeAccount.id),
                     )}
                     onToggleAutoWarmup={() => toggleAutoWarmupAccount(activeAccount.id)}
+                    meta={accountMetaMap[activeAccount.id]}
+                    onUpdateMeta={(patch) => updateAccountMeta(activeAccount.id, patch)}
                   />
                 </section>
               )}
@@ -2008,6 +2042,8 @@ function App() {
                           autoWarmupRunningIds.has(account.id),
                         )}
                         onToggleAutoWarmup={() => toggleAutoWarmupAccount(account.id)}
+                        meta={accountMetaMap[account.id]}
+                        onUpdateMeta={(patch) => updateAccountMeta(account.id, patch)}
                       />
                     ))}
                   </div>
@@ -2295,10 +2331,106 @@ function App() {
           setReloginAccount(null);
         }}
         onImportFile={importFromFile}
+        onImportShareToken={async (payload) => {
+          const summary = await importAccountsSlimText(payload);
+          const maskedIds = await loadMaskedAccountIds();
+          setMaskedAccounts(new Set(maskedIds));
+          showWarmupToast(
+            `Imported ${summary.imported_count}, skipped ${summary.skipped_count} (total ${summary.total_in_payload})`,
+          );
+        }}
         onStartOAuth={startOAuthLogin}
         onCompleteOAuth={completeOAuthLogin}
         onCancelOAuth={cancelOAuthLogin}
       />
+
+      {/* Selective .meow Export Modal */}
+      {isExportModalOpen && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
+          <div className="bg-white border border-gray-200 rounded-2xl w-full max-w-md mx-4 shadow-xl">
+            <div className="flex items-center justify-between p-5 border-b border-gray-100">
+              <h2 className="text-lg font-semibold text-gray-900">Export Backup (.meow)</h2>
+              <button
+                onClick={() => setIsExportModalOpen(false)}
+                className="text-gray-400 hover:text-gray-600 transition-colors"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-gray-500">
+                  {exportSelectedIds.size} of {accounts.length} selected
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExportSelectedIds(new Set(accounts.map((a) => a.id)))}
+                    className="font-semibold text-[#a32b59] hover:underline"
+                  >
+                    Select all
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExportSelectedIds(new Set())}
+                    className="font-semibold text-gray-500 hover:underline"
+                  >
+                    None
+                  </button>
+                </div>
+              </div>
+              <div className="max-h-60 space-y-1.5 overflow-y-auto rounded-lg border border-gray-200 p-2">
+                {accounts.map((account) => {
+                  const checked = exportSelectedIds.has(account.id);
+                  return (
+                    <label
+                      key={account.id}
+                      className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 hover:bg-gray-50"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          setExportSelectedIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(account.id)) next.delete(account.id);
+                            else next.add(account.id);
+                            return next;
+                          });
+                        }}
+                        className="h-4 w-4 accent-[#a32b59]"
+                      />
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-gray-800">
+                        {account.name}
+                      </span>
+                      {accountMetaMap[account.id]?.tag && (
+                        <span className="shrink-0 rounded-full bg-[#f7d8e2] px-2 py-0.5 text-[10px] font-semibold text-[#87435e]">
+                          {accountMetaMap[account.id].tag}
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex gap-3 p-5 border-t border-gray-100">
+              <button
+                onClick={() => setIsExportModalOpen(false)}
+                className="flex-1 px-4 py-2.5 text-sm font-medium rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => void handleExportFullFile(Array.from(exportSelectedIds))}
+                disabled={isExportingFull || exportSelectedIds.size === 0}
+                className="flex-1 px-4 py-2.5 text-sm font-medium rounded-lg bg-[#a32b59] hover:opacity-90 text-white disabled:opacity-50"
+              >
+                {isExportingFull ? "Exporting..." : `Export (${exportSelectedIds.size})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Import/Export Config Modal */}
       {isConfigModalOpen && (

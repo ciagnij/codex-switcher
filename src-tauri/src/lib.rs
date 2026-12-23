@@ -14,7 +14,7 @@ pub mod web;
 use commands::{
     ack_close_behavior_prompt, add_account_from_file, cancel_codex_session_recovery, cancel_login,
     check_codex_processes, complete_close_behavior, complete_login, delete_account,
-    export_account_share_token, export_accounts_full_encrypted_file, get_account_reset_credits,
+    download_and_run_update, export_account_share_token, export_accounts_full_encrypted_file, get_account_reset_credits,
     get_account_usage_stats, get_active_account_info, get_dock_display_mode,
     get_masked_account_ids, get_usage, hide_tray_window, import_accounts_full_encrypted_file,
     import_accounts_slim_text, kill_codex_processes, list_accounts,
@@ -80,6 +80,7 @@ pub fn run() {
             import_accounts_slim_text,
             export_accounts_full_encrypted_file,
             import_accounts_full_encrypted_file,
+            download_and_run_update,
             // Masked accounts
             get_masked_account_ids,
             set_masked_account_ids,

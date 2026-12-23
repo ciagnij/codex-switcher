@@ -4,6 +4,7 @@ import type { CodexClosePreference } from "../lib/codexClosePreference";
 
 import { invokeBackend, isTauriRuntime } from "../lib/platform";
 import type { DockDisplayMode } from "../types";
+import { CHECK_FOR_UPDATES_EVENT } from "./UpdateChecker";
 
 type TrayDisplayMode = "icon_and_session" | "active_usage_text" | "hidden";
 interface DisplaySettings {
@@ -187,9 +188,23 @@ export function SettingsModal({
               <div className="border-t border-gray-100" />
             </>
           )}
-          <p className="text-xs text-gray-500">
-            Codex Switcher {appVersion} · Auto-check enabled (asks before updating)
-          </p>
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-[#fff2f6] px-3 py-2">
+            <p className="text-xs text-gray-600">
+              Codex Switcher {appVersion ?? ""}
+            </p>
+            {desktop && (
+              <button
+                type="button"
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent(CHECK_FOR_UPDATES_EVENT));
+                  onClose();
+                }}
+                className="rounded-md bg-[#a32b59] px-2.5 py-1 text-xs font-semibold text-white hover:opacity-90"
+              >
+                Check for updates
+              </button>
+            )}
+          </div>
           <label
             htmlFor="codex-close-preference"
             className="block text-sm font-medium text-gray-900"
@@ -239,10 +254,8 @@ export function SettingsModal({
             />
             Auto-resume interrupted conversations after switching
           </label>
-          <p className="text-sm text-gray-500">
-            With desktop reopening enabled, continue recent quota-stopped conversations after switching. On
-            macOS and Windows, also continue running chats interrupted by the restart. Finished chats and
-            chats waiting for input are left alone. Switcher checks that each continuation starts.
+          <p className="text-xs text-gray-500">
+            Continues quota-stopped or interrupted desktop chats after switching.
           </p>
           <label className="flex items-start gap-2 text-sm font-medium text-gray-900">
             <input
@@ -254,13 +267,8 @@ export function SettingsModal({
             />
             Auto-switch when the active account runs out of quota
           </label>
-          <p className="text-sm text-gray-500">
-            While Switcher is running, check once a minute and use the next saved ChatGPT account with
-            confirmed quota. When only supported desktop sessions are running, automatically close and reopen
-            Codex (even if manual reopening is off) and resume interrupted conversations when enabled above.
-            Use graceful closing unless force close is selected above; unsaved work may be lost. Codex
-            extensions in VS Code and Antigravity are also interrupted after a switch. Pause five minutes
-            after a switch or error.
+          <p className="text-xs text-gray-500">
+            Checks every minute and switches to the next ChatGPT account with quota. May interrupt VS Code or Antigravity extensions; pauses 5m after a switch or error.
           </p>
         </div>
         <div className="flex justify-end p-5 border-t border-gray-100">

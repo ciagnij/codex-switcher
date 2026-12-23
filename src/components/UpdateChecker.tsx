@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { isTauriRuntime, openExternalUrl } from "../lib/platform";
+import { invokeBackend, isTauriRuntime, openExternalUrl } from "../lib/platform";
 
 export const CHECK_FOR_UPDATES_EVENT = "codex-switcher:check-for-updates";
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -10,6 +10,8 @@ type ReleaseInfo = {
   version: string;
   downloadUrl: string;
   htmlUrl: string;
+  size: number | null;
+  sha256: string | null;
 };
 
 type UpdateStatus =
@@ -17,7 +19,8 @@ type UpdateStatus =
   | { kind: "checking"; manual: boolean }
   | { kind: "up-to-date" }
   | { kind: "available"; release: ReleaseInfo }
-  | { kind: "error"; message: string };
+  | { kind: "downloading"; release: ReleaseInfo }
+  | { kind: "error"; message: string; fallbackUrl?: string };
 
 function normalizeVersion(tag: string): string {
   return tag.trim().replace(/^v/i, "").split("-")[0] ?? "";
@@ -59,6 +62,7 @@ export function UpdateChecker() {
 
       const response = await fetch(LATEST_RELEASE_API, {
         headers: { Accept: "application/vnd.github+json" },
+        cache: "no-store",
       });
       if (!response.ok) {
         throw new Error(`Release check returned ${response.status}`);
@@ -67,7 +71,12 @@ export function UpdateChecker() {
       const data = (await response.json()) as {
         tag_name?: string;
         html_url?: string;
-        assets?: Array<{ name?: string; browser_download_url?: string }>;
+        assets?: Array<{
+          name?: string;
+          browser_download_url?: string;
+          size?: number;
+          digest?: string;
+        }>;
       };
       const tag = data.tag_name ?? "";
       const latestVersion = normalizeVersion(tag);
@@ -85,6 +94,8 @@ export function UpdateChecker() {
             version: latestVersion,
             downloadUrl,
             htmlUrl: data.html_url ?? downloadUrl,
+            size: typeof setupAsset?.size === "number" ? setupAsset.size : null,
+            sha256: typeof setupAsset?.digest === "string" ? setupAsset.digest : null,
           },
         });
       } else {
@@ -102,6 +113,23 @@ export function UpdateChecker() {
     } finally {
       manualRequestedRef.current = false;
       checkInFlightRef.current = false;
+    }
+  }, []);
+
+  const handleInstallUpdate = useCallback(async (release: ReleaseInfo) => {
+    setStatus({ kind: "downloading", release });
+    try {
+      await invokeBackend("download_and_run_update", {
+        url: release.downloadUrl,
+        expectedSize: release.size,
+        expectedSha256: release.sha256,
+      });
+    } catch (err) {
+      setStatus({
+        kind: "error",
+        message: err instanceof Error ? err.message : String(err),
+        fallbackUrl: release.downloadUrl,
+      });
     }
   }, []);
 
@@ -143,16 +171,38 @@ export function UpdateChecker() {
       {status.kind === "up-to-date" && (
         <p className="text-sm font-medium">You&apos;re on the latest version.</p>
       )}
+      {status.kind === "downloading" && (
+        <div className="flex items-center gap-2.5">
+          <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-[#a32b59] border-t-transparent" />
+          <div>
+            <p className="text-sm font-semibold">Downloading {status.release.tag}...</p>
+            <p className="text-xs text-[#715769]">Verifying &amp; launching installer</p>
+          </div>
+        </div>
+      )}
       {status.kind === "error" && (
         <div className="space-y-2">
-          <p className="text-sm font-medium text-red-700">Update check failed</p>
+          <p className="text-sm font-medium text-red-700">Update failed</p>
           <p className="text-xs text-[#715769]">{status.message}</p>
-          <button
-            onClick={() => setDismissed(true)}
-            className="rounded-lg bg-[#f7eaf0] px-3 py-1.5 text-xs font-semibold hover:bg-[#ecd4dc]"
-          >
-            Dismiss
-          </button>
+          <div className="flex items-center gap-2">
+            {status.fallbackUrl && (
+              <button
+                onClick={() => {
+                  void openExternalUrl(status.fallbackUrl!);
+                  setDismissed(true);
+                }}
+                className="rounded-lg bg-[#a32b59] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+              >
+                Open in browser
+              </button>
+            )}
+            <button
+              onClick={() => setDismissed(true)}
+              className="rounded-lg bg-[#f7eaf0] px-3 py-1.5 text-xs font-semibold hover:bg-[#ecd4dc]"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
       {status.kind === "available" && (
@@ -162,18 +212,15 @@ export function UpdateChecker() {
               Update available ({status.release.tag})
             </p>
             <p className="text-xs text-[#715769] mt-0.5">
-              A new version of Codex Switcher is ready. Update now?
+              Download, verify, and run the installer now?
             </p>
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => {
-                void openExternalUrl(status.release.downloadUrl);
-                setDismissed(true);
-              }}
+              onClick={() => void handleInstallUpdate(status.release)}
               className="flex-1 rounded-lg bg-[#a32b59] px-3 py-2 text-xs font-semibold text-white hover:opacity-90"
             >
-              Yes, download update
+              Yes, update now
             </button>
             <button
               onClick={() => setDismissed(true)}

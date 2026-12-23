@@ -6,6 +6,7 @@ pub mod oauth;
 pub mod process;
 mod running_recovery;
 pub mod session_recovery;
+pub mod updater;
 pub mod usage;
 pub mod window;
 #[cfg(any(windows, test))]
@@ -18,5 +19,6 @@ pub use account_stats::*;
 pub use oauth::*;
 pub use process::*;
 pub use session_recovery::*;
+pub use updater::*;
 pub use usage::*;
 pub use window::*;

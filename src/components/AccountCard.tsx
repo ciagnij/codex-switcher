@@ -1,7 +1,13 @@
-import { RefreshCw, Zap, Repeat2, Trash2, Share2 } from "lucide-react";
+import { RefreshCw, Zap, Repeat2, Trash2, Share2, Pin } from "lucide-react";
 import { useCallback, useState, useRef, useEffect } from "react";
 import type { AccountResetCredits, AccountWithUsage } from "../types";
 import { invokeBackend } from "../lib/platform";
+import {
+  ACCOUNT_TAG_LABELS,
+  cycleAccountTag,
+  type AccountMeta,
+  type AccountTag,
+} from "../lib/accountMeta";
 import { AccountUsageStats } from "./AccountUsageStats";
 import { ResetCreditsMenu } from "./ResetCreditsMenu";
 import { getResetCreditsDisplayCount, queueResetCreditsCheck } from "../lib/resetCredits";
@@ -30,6 +36,8 @@ interface AccountCardProps {
   autoWarmupManagedByAll?: boolean;
   autoWarmupLabel?: string;
   onToggleAutoWarmup?: () => void;
+  meta?: AccountMeta;
+  onUpdateMeta?: (patch: Partial<AccountMeta>) => void;
 }
 
 function formatLastRefresh(date: Date | null): string {
@@ -119,8 +127,33 @@ export function AccountCard({
   autoWarmupManagedByAll = false,
   autoWarmupLabel,
   onToggleAutoWarmup,
+  meta,
+  onUpdateMeta,
 }: AccountCardProps) {
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isEditingNote, setIsEditingNote] = useState(false);
+  const [noteDraft, setNoteDraft] = useState(meta?.note ?? "");
+  const noteInputRef = useRef<HTMLInputElement>(null);
+
+  const tagClassMap: Record<AccountTag, string> = {
+    personal: "bg-[#f7d8e2] text-[#87435e] border-[#ecc2d0]",
+    shared: "bg-sky-50 text-sky-700 border-sky-200",
+    work: "bg-violet-50 text-violet-700 border-violet-200",
+  };
+
+  useEffect(() => {
+    if (isEditingNote) {
+      noteInputRef.current?.focus();
+    }
+  }, [isEditingNote]);
+
+  const commitNote = () => {
+    setIsEditingNote(false);
+    const trimmed = noteDraft.trim();
+    if (trimmed !== (meta?.note ?? "")) {
+      onUpdateMeta?.({ note: trimmed || undefined });
+    }
+  };
   const [lastRefresh, setLastRefresh] = useState<Date | null>(
     account.usage && !account.usage.error ? new Date() : null,
   );
@@ -320,7 +353,21 @@ export function AccountCard({
               )}
             </div>
 
-            <div className="flex shrink-0 items-center justify-end gap-2">
+            <div className="flex shrink-0 items-center justify-end gap-1.5">
+              {/* Pin */}
+              {onUpdateMeta && !account.is_active && (
+                <button
+                  onClick={() => onUpdateMeta({ pinned: !meta?.pinned })}
+                  className={`p-1 transition-colors ${
+                    meta?.pinned
+                      ? "text-[#a32b59] hover:opacity-80"
+                      : "text-gray-400 hover:text-gray-600"
+                  }`}
+                  title={meta?.pinned ? "Unpin account" : "Pin to top"}
+                >
+                  <Pin size={14} className={meta?.pinned ? "fill-current" : ""} />
+                </button>
+              )}
               {/* Refresh */}
               <button
                 onClick={handleRefresh}
@@ -381,6 +428,56 @@ export function AccountCard({
             <p className="min-w-0 truncate text-sm text-gray-500">
               <BlurredText blur={masked}>{account.email}</BlurredText>
             </p>
+          )}
+          {onUpdateMeta && (
+            <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onUpdateMeta({ tag: cycleAccountTag(meta?.tag) })}
+                title="Click to cycle tag (Personal / Shared / Work / None)"
+                className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                  meta?.tag
+                    ? tagClassMap[meta.tag]
+                    : "border-dashed border-gray-200 text-gray-400 hover:border-gray-300 hover:text-gray-600"
+                }`}
+              >
+                {meta?.tag ? ACCOUNT_TAG_LABELS[meta.tag] : "+ tag"}
+              </button>
+              {isEditingNote ? (
+                <input
+                  ref={noteInputRef}
+                  type="text"
+                  value={noteDraft}
+                  onChange={(e) => setNoteDraft(e.target.value)}
+                  onBlur={commitNote}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") commitNote();
+                    if (e.key === "Escape") {
+                      setNoteDraft(meta?.note ?? "");
+                      setIsEditingNote(false);
+                    }
+                  }}
+                  placeholder="Shared with / note..."
+                  className="min-w-[120px] flex-1 rounded border border-gray-300 bg-white px-2 py-0.5 text-[11px] text-gray-700 focus:border-[#a32b59] focus:outline-none"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNoteDraft(meta?.note ?? "");
+                    setIsEditingNote(true);
+                  }}
+                  title={meta?.note ? "Click to edit note" : "Add a note"}
+                  className={`min-w-0 truncate text-[11px] transition-colors ${
+                    meta?.note
+                      ? "max-w-[200px] text-[#715769] hover:text-[#351e2b]"
+                      : "text-gray-400 hover:text-gray-600"
+                  }`}
+                >
+                  {meta?.note ? <BlurredText blur={masked}>{meta.note}</BlurredText> : "+ note"}
+                </button>
+              )}
+            </div>
           )}
           {hasResetCredits && compactResetCredits && (
             <div className="mt-1 flex min-w-0 justify-end">

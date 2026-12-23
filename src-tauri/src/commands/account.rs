@@ -363,10 +363,29 @@ pub async fn import_accounts_slim_text(payload: String) -> Result<ImportAccounts
     })
 }
 
-/// Export full account config as an encrypted file.
+/// Export account config as an encrypted file (all accounts, or only `account_ids` when supplied).
 #[tauri::command]
-pub async fn export_accounts_full_encrypted_file(path: String) -> Result<(), String> {
-    let store = load_accounts().map_err(|e| e.to_string())?;
+pub async fn export_accounts_full_encrypted_file(
+    path: String,
+    account_ids: Option<Vec<String>>,
+) -> Result<(), String> {
+    let mut store = load_accounts().map_err(|e| e.to_string())?;
+    if let Some(ids) = account_ids {
+        let allowed: HashSet<String> = ids.into_iter().collect();
+        if allowed.is_empty() {
+            return Err("Select at least one account to export".to_string());
+        }
+        store.accounts.retain(|a| allowed.contains(&a.id));
+        if store.accounts.is_empty() {
+            return Err("No matching accounts found to export".to_string());
+        }
+        if let Some(active_id) = store.active_account_id.as_ref() {
+            if !allowed.contains(active_id) {
+                store.active_account_id = None;
+            }
+        }
+        store.masked_account_ids.retain(|id| allowed.contains(id));
+    }
     let encrypted =
         encode_full_encrypted_store(&store, FULL_PRESET_PASSPHRASE).map_err(|e| e.to_string())?;
     write_encrypted_file(&path, &encrypted).map_err(|e| e.to_string())?;

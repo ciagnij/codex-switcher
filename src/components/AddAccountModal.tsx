@@ -15,12 +15,13 @@ interface AddAccountModalProps {
   isOpen: boolean;
   onClose: () => void;
   onImportFile: (source: FileSource, name: string) => Promise<void>;
+  onImportShareToken?: (payload: string) => Promise<void>;
   onStartOAuth: (name: string, reauthAccountId?: string) => Promise<{ auth_url: string }>;
   onCompleteOAuth: () => Promise<unknown>;
   onCancelOAuth: () => Promise<void>;
 }
 
-type Tab = "oauth" | "import";
+type Tab = "oauth" | "import" | "token";
 
 export function AddAccountModal({
   isOpen,
@@ -28,6 +29,7 @@ export function AddAccountModal({
   masked = false,
   onClose,
   onImportFile,
+  onImportShareToken,
   onStartOAuth,
   onCompleteOAuth,
   onCancelOAuth,
@@ -35,6 +37,7 @@ export function AddAccountModal({
   const [activeTab, setActiveTab] = useState<Tab>("oauth");
   const [name, setName] = useState(reloginAccount?.name ?? "");
   const [fileSource, setFileSource] = useState<FileSource | null>(null);
+  const [shareToken, setShareToken] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [oauthPending, setOauthPending] = useState(false);
@@ -49,6 +52,7 @@ export function AddAccountModal({
   const resetForm = () => {
     setName("");
     setFileSource(null);
+    setShareToken("");
     setError(null);
     setLoading(false);
     setOauthPending(false);
@@ -119,6 +123,28 @@ export function AddAccountModal({
     }
   };
 
+  const handleImportShareToken = async () => {
+    const payload = shareToken.trim();
+    if (!payload) {
+      setError("Please paste a shared token");
+      return;
+    }
+    if (!onImportShareToken) return;
+    const currentRequest = ++requestId.current;
+    try {
+      setLoading(true);
+      setError(null);
+      await onImportShareToken(payload);
+      if (currentRequest !== requestId.current) return;
+      resetForm();
+      onClose();
+    } catch (err) {
+      if (currentRequest !== requestId.current) return;
+      setError(err instanceof Error ? err.message : String(err));
+      setLoading(false);
+    }
+  };
+
   if (!isOpen) return null;
 
   return (
@@ -137,7 +163,7 @@ export function AddAccountModal({
 
         {/* Tabs */}
         {!reloginAccount && <div className="flex border-b border-gray-100">
-          {(["oauth", "import"] as Tab[]).map((tab) => (
+          {(["oauth", "import", "token"] as Tab[]).map((tab) => (
             <button
               key={tab}
               disabled={loading || oauthPending}
@@ -146,12 +172,12 @@ export function AddAccountModal({
                 setActiveTab(tab);
                 setError(null);
               }}
-              className={`flex-1 px-4 py-3 text-sm font-medium transition-colors ${activeTab === tab
+              className={`flex-1 px-3 py-3 text-sm font-medium transition-colors ${activeTab === tab
                   ? "text-gray-900 border-b-2 border-gray-900 -mb-px"
                   : "text-gray-400 hover:text-gray-600"
                 }`}
             >
-              {tab === "oauth" ? "ChatGPT Login" : "Import File"}
+              {tab === "oauth" ? "ChatGPT Login" : tab === "import" ? "Import File" : "Shared Token"}
             </button>
           ))}
         </div>}
@@ -166,7 +192,7 @@ export function AddAccountModal({
             </div>
           )}
           {/* Account name is optional; the backend derives one when blank. */}
-          {!reloginAccount && <div>
+          {!reloginAccount && activeTab !== "token" && <div>
             <label className="block text-sm font-medium text-gray-700 mb-2">
               Account Name (optional)
             </label>
@@ -263,6 +289,23 @@ export function AddAccountModal({
             </div>
           )}
 
+          {activeTab === "token" && (
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Paste shared token
+              </label>
+              <textarea
+                value={shareToken}
+                onChange={(e) => setShareToken(e.target.value)}
+                placeholder="css1...."
+                className="w-full h-32 px-3 py-2.5 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-800 placeholder-gray-400 font-mono focus:outline-none focus:border-gray-400 focus:ring-1 focus:ring-gray-400"
+              />
+              <p className="text-xs text-gray-400 mt-2">
+                Existing accounts are kept. Only new accounts are imported.
+              </p>
+            </div>
+          )}
+
           {/* Error */}
           {error && (
             <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-red-600 text-sm">
@@ -280,7 +323,13 @@ export function AddAccountModal({
             Cancel
           </button>
           <button
-            onClick={activeTab === "oauth" ? handleOAuthLogin : handleImportFile}
+            onClick={
+              activeTab === "oauth"
+                ? handleOAuthLogin
+                : activeTab === "import"
+                  ? handleImportFile
+                  : handleImportShareToken
+            }
             disabled={isPrimaryDisabled}
             className="flex-1 px-4 py-2.5 text-sm font-medium rounded-lg bg-gray-900 hover:bg-gray-800 text-white transition-colors disabled:opacity-50"
           >
